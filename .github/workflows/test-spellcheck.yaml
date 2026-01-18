@@ -1,0 +1,87 @@
+name: test-spellcheck
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test-windows:
+    strategy:
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Hunspell
+        run: choco install hunspell.portable --no-progress
+
+      - name: Setup Dictionaries
+        run: |
+          $customDicPath = "$HOME\hunspell_dicts"
+          if (!(Test-Path $customDicPath)) { New-Item -ItemType Directory -Force -Path $customDicPath }
+          
+          # Download files
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/en/index.dic" -OutFile "$customDicPath\en_US.dic"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/en/index.aff" -OutFile "$customDicPath\en_US.aff"
+          
+          # Set DICPATH environment variable for subsequent steps
+          echo "DICPATH=$customDicPath" >> $env:GITHUB_ENV
+
+      - name: Create Test Files
+        run: |
+          "This is a corect sentence." | Out-File -FilePath test.txt -Encoding ascii
+          "Another mispelled word." | Out-File -FilePath sample.txt -Encoding ascii
+
+      - name: Run and Verify (Batch)
+        shell: cmd
+        run: |
+          :: Hunspell will now automatically check %DICPATH% for en_US
+          call .\spellcheck.bat test.txt > output.txt
+          type output.txt
+          findstr "corect" output.txt || (echo ERROR: Typo not detected && exit 1)
+
+  test-unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,  pkg: "sudo apt-get update && sudo apt-get install -y hunspell curl" }
+          - { os: macos-latest,   pkg: "brew install hunspell" }
+          - { os: ubuntu-latest,  container: "fedora:latest", pkg: "dnf install -y hunspell curl" }
+          - { os: ubuntu-latest,  container: "alpine:latest", pkg: "apk add hunspell curl bash" }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: ${{ matrix.pkg }}
+
+      - name: Setup Dictionary
+        run: |
+          # Define and create directory
+          DICT_DIR="$HOME/.hunspell_dicts"
+          mkdir -p "$DICT_DIR"
+          
+          # Download files
+          curl -L https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/en/index.dic -o "$DICT_DIR/en_US.dic"
+          curl -L https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/en/index.aff -o "$DICT_DIR/en_US.aff"
+          
+          # Set DICPATH for subsequent steps
+          echo "DICPATH=$DICT_DIR" >> $GITHUB_ENV
+
+      - name: Create Test Files
+        run: |
+          echo "This is a corect sentence." > test.txt
+          echo "Another mispelled word." > sample.txt
+
+      - name: Run and Verify (Bash)
+        run: |
+          chmod +x spellcheck.sh
+          ./spellcheck.sh test.txt | tee output.txt
+          grep -q "corect" output.txt || (echo "ERROR: Typo not detected" && exit 1)
